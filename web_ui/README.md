@@ -10,6 +10,7 @@ A web interface for analyzing Circom source, viewing binary R1CS constraints and
 - 📚 **Examples**: Select from pre-loaded example circuits with common issues
 - 📁 **Upload**: Open `.circom` files for source analysis or `.r1cs` files for viewing and Picus analysis
 - 🔢 **R1CS Viewer**: Metadata, 50 constraints per page, and signed/original coefficient display
+- 📖 **Docs**: Read the bundled tool guide in the browser or download the PDF
 - ⚡ **Quick Analysis**: Instant security vulnerability detection
 
 ## Setup
@@ -43,6 +44,11 @@ press `Ctrl+C` in that terminal to stop the server.
 
 For a step-by-step guide in Chinese, including startup commands and
 troubleshooting, see [the Chinese web UI guide](../README.zh-CN.md#web-ui-usage).
+
+Click **Docs** in the header to open the tool guide in a new tab. The document
+page provides an embedded preview, **打开 PDF** (open PDF), and **下载 PDF**
+(download PDF). The bundled guide is `web_ui/static/docs/cirverify-tool-guide.pdf`;
+replace that file to update it without changing the links.
 
 1. Choose **Single Assignment Issue** from **Select Example**, type your own
    code, or use **Upload File** to open a `.circom` file.

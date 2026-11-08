@@ -220,6 +220,7 @@ TSWLatexianTemp*
 *~*
 
 *.pdf
+!/web_ui/static/docs/cirverify-tool-guide.pdf
 
 
 # cpp, java, py, ocaml, llvm

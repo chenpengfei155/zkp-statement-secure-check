@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """CirVerify Web UI - A simple web interface for analyzing Circom circuits."""
 
-from flask import Flask, render_template, request, jsonify, Response, stream_with_context
+from flask import Flask, render_template, request, jsonify, Response, stream_with_context, send_file
 import tempfile
 import os
 import sys
@@ -130,6 +130,29 @@ def index():
         for label, filename in R1CS_EXAMPLES.items()
     }}
     return render_template('index.html', examples=examples)
+
+
+@app.route('/docs', strict_slashes=False)
+def documentation():
+    """Keep relative links working both locally and under a proxy mount."""
+    trailing_slash = request.path.endswith('/')
+    return render_template(
+        'docs.html',
+        pdf_url='manual.pdf' if trailing_slash else 'docs/manual.pdf',
+        home_url='../' if trailing_slash else './',
+    )
+
+
+@app.route('/docs/manual.pdf')
+def documentation_pdf():
+    """Serve the bundled guide for inline viewing or an explicit download."""
+    return send_file(
+        Path(app.static_folder) / 'docs' / 'cirverify-tool-guide.pdf',
+        mimetype='application/pdf',
+        as_attachment=request.args.get('download') == '1',
+        download_name='CirVerify_工具文档.pdf',
+        conditional=True,
+    )
 
 
 @app.route('/examples/r1cs/<filename>', methods=['POST'])
