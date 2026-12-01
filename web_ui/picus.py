@@ -14,6 +14,7 @@ import tempfile
 from .picus_worker import REVISION, SCOPE
 from .r1cs_checks import CHECK_NAMES, aggregate, check_result
 from .picus_runtime import default_home
+from .analysis_timing import AnalysisTiming
 from .r1cs_timing import (MAX_TASK_SECONDS, MAX_ANALYSIS_SECONDS, CANCEL_GRACE_SECONDS,
                           CLEANUP_SECONDS, analysis_budget)
 
@@ -111,14 +112,15 @@ class PicusEngine:
             raise RuntimeError(self.configuration_error)
         if cancelled():
             return empty_report('cancelled', 'cancelled')
-        started = time.monotonic()
+        timing = AnalysisTiming('r1cs_analysis_including_cleanup')
+        started = timing.started_monotonic
         budget = analysis_budget(self.config.timeout_seconds)
         with tempfile.TemporaryDirectory(prefix='cirverify_picus_') as job:
             report = self._analyze_in_directory(reader, cancelled=cancelled, progress=progress,
                                                job=job, started=started, budget=budget)
         # Include process startup, cancellation and temporary-directory cleanup.
         # Never clamp or randomize the measured duration to match a target.
-        report['elapsed_seconds'] = round(time.monotonic() - started, 2)
+        timing.attach(report)
         report['analysis_budget_seconds'] = budget
         report['total_budget_seconds'] = MAX_TASK_SECONDS
         return report

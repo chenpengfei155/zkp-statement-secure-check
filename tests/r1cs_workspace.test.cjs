@@ -388,3 +388,156 @@ test('unknown and unsatisfiable reports keep each check status and never show a 
         assert.match(text, verdict === 'unknown' ? /\[Unknown\]/ : /The constraints have no solution/);
     }
 });
+
+function timedReportFixture(kind = 'r1cs') {
+    const report = kind === 'r1cs' ? reportFixture() : {
+        kind: 'circom', filename: 'demo.circom', status: 'completed', verdict: 'safe',
+        warning_count: 0, checks: ['unconstrained_output', 'unconstrained component input',
+            'data flow constraint discrepancy', 'unused component output', 'unused signal']
+            .map(id => ({id, name: id, status: 'pass', count: 0, message: 'No findings.', findings: []})),
+    };
+    return {...report, elapsed_seconds: 0.01, timing: {
+        version: 1, source: 'backend', analysis_id: 'backend-analysis-1',
+        started_at: '2026-12-01T16:20:30.123456+08:00',
+        finished_at: '2026-12-01T16:20:30.135801+08:00',
+        elapsed_seconds: 0.012345, wall_elapsed_seconds: 0.012345,
+        wall_clock_adjusted: false, clock: 'monotonic', scope: 'complete analysis',
+        log_lines: [
+            '[Started] 2026-12-01T16:20:30.123456+08:00',
+            '[Finished] 2026-12-01T16:20:30.135801+08:00',
+            '[Measured] 0.012345 seconds (monotonic)',
+        ],
+    }};
+}
+
+function renderTimedFixture(h, report) {
+    h.context.timedFixture = report;
+    h.run(`${report.kind === 'circom' ? 'renderCircomReport' : 'renderR1CSReport'}(document.getElementById('result'), timedFixture)`);
+    return h.document.getElementById('result');
+}
+
+test('backend timing uses server timestamps and keeps the legacy rounded card for both report paths', () => {
+    for (const kind of ['r1cs', 'circom']) {
+        const h = harness();
+        const report = timedReportFixture(kind);
+        const result = renderTimedFixture(h, report);
+        assert.equal(result.children[1].className, 'r1cs-check-summary');
+        assert.equal(result.children[2].className, 'r1cs-run-timing');
+        assert.equal(result.children[3].className, 'r1cs-result-output');
+        assert.deepEqual(result.querySelectorAll('.r1cs-timing-label').map(n => n.textContent),
+            ['Start time', 'End time', 'Measured interval']);
+        const stamps = result.querySelectorAll('time');
+        assert.equal(stamps[0].dateTime, report.timing.started_at);
+        assert.equal(stamps[1].dateTime, report.timing.finished_at);
+        assert.equal(stamps[0].textContent, '2026-12-01 16:20:30.123456 UTC+08:00');
+        assert.equal(stamps[1].textContent, '2026-12-01 16:20:30.135801 UTC+08:00');
+        assert.equal(result.querySelectorAll('.r1cs-timing-value')[2].textContent, '0.012345 seconds');
+        const total = result.querySelectorAll('.r1cs-check-card').find(n => n.className.includes('is-time'));
+        assert.equal(total.querySelector('.r1cs-check-message').textContent, '0.01 seconds');
+        const log = result.querySelector('.r1cs-result-output').textContent;
+        assert.ok(log.startsWith(report.timing.log_lines.join('\n') + '\n'));
+        assert.match(log, /Elapsed time: 0\.01 s/);
+        assert.match(result.querySelector('.r1cs-timing-note').textContent, /rounded to two decimal places/);
+        assert.equal(report.timing.started_at, '2026-12-01T16:20:30.123456+08:00');
+    }
+});
+
+test('backend timing missing from old reports is not reconstructed from the browser clock', () => {
+    for (const kind of ['r1cs', 'circom']) {
+        const h = harness();
+        const report = timedReportFixture(kind);
+        delete report.timing;
+        h.context.Date = {now() { throw new Error('No browser clock fallback'); },
+            parse() { throw new Error('No timestamp to parse'); }};
+        const result = renderTimedFixture(h, report);
+        assert.equal(result.querySelector('.r1cs-timing-note').textContent, 'Backend timing: Not recorded.');
+        assert.equal(result.querySelectorAll('time').length, 0);
+        const total = result.querySelectorAll('.r1cs-check-card').find(n => n.className.includes('is-time'));
+        assert.equal(total.querySelector('.r1cs-check-message').textContent, '0.01 seconds');
+        assert.doesNotMatch(result.querySelector('.r1cs-result-output').textContent, /\[Started\]|\[Finished\]/);
+    }
+});
+
+test('backend timing mismatches remain visible without rewriting either reported elapsed value', () => {
+    const h = harness();
+    const report = timedReportFixture();
+    report.elapsed_seconds = 9.99;
+    const result = renderTimedFixture(h, report);
+    assert.match(result.querySelector('.is-mismatch').textContent, /differs from Total Detection Time/);
+    assert.equal(result.querySelectorAll('.r1cs-timing-value')[2].textContent, '0.012345 seconds');
+    const total = result.querySelectorAll('.r1cs-check-card').find(n => n.className.includes('is-time'));
+    assert.equal(total.querySelector('.r1cs-check-message').textContent, '9.99 seconds');
+    assert.equal(report.elapsed_seconds, 9.99);
+    assert.equal(report.timing.elapsed_seconds, 0.012345);
+    // Python's rounded total may choose the other side of an exact half-centisecond tie.
+    report.timing.elapsed_seconds = 1.125;
+    report.elapsed_seconds = 1.12;
+    assert.equal(renderTimedFixture(h, report).querySelectorAll('.is-mismatch').length, 0);
+});
+
+test('backend timing does not trust incompatible provenance and renders unsafe log text as text only', () => {
+    for (const change of [{version: 2}, {source: 'browser'}, {clock: 'wall'}]) {
+        const h = harness();
+        const report = timedReportFixture();
+        Object.assign(report.timing, change);
+        const result = renderTimedFixture(h, report);
+        assert.equal(result.querySelector('.r1cs-timing-note').textContent, 'Backend timing: Not recorded.');
+        assert.equal(result.querySelectorAll('time').length, 0);
+        assert.doesNotMatch(result.querySelector('.r1cs-result-output').textContent, /\[Started\]/);
+    }
+    for (const kind of ['r1cs', 'circom']) {
+        const h = harness();
+        const report = timedReportFixture(kind);
+        const unsafe = '<script>bad()</script><img src=x onerror=bad()>';
+        report.timing.started_at = unsafe;
+        report.timing.finished_at = '2026-12-01T16:20:30.135801'; // No timezone recorded.
+        report.timing.log_lines = [unsafe, unsafe, unsafe];
+        const result = renderTimedFixture(h, report);
+        const values = result.querySelectorAll('.r1cs-timing-value');
+        assert.equal(values[0].textContent, 'Not recorded');
+        assert.equal(values[1].textContent, 'Not recorded');
+        assert.equal(result.querySelectorAll('time').length, 0);
+        assert.equal(result.querySelectorAll('script').length, 0);
+        assert.equal(result.querySelectorAll('img').length, 0);
+        assert.ok(result.querySelector('.r1cs-result-output').textContent.startsWith(unsafe));
+    }
+});
+
+test('backend timing preserves real timestamps when the wall clock moves backwards', () => {
+    const h = harness();
+    const report = timedReportFixture();
+    report.timing.finished_at = '2026-12-01T16:19:30.135801+08:00';
+    report.timing.wall_elapsed_seconds = -59.987655;
+    report.timing.wall_clock_adjusted = true;
+    const result = renderTimedFixture(h, report);
+    assert.equal(result.querySelectorAll('time')[1].dateTime, report.timing.finished_at);
+    assert.equal(result.querySelectorAll('.r1cs-timing-value')[2].textContent, '0.012345 seconds');
+    assert.ok(result.querySelectorAll('.r1cs-timing-note').some(n => /server clock changed.*monotonic/.test(n.textContent)));
+});
+
+test('backend timing cannot turn invalid measured intervals into a valid total', () => {
+    for (const elapsed of [-1, NaN, Infinity, '0.01']) {
+        const h = harness();
+        const report = timedReportFixture();
+        report.timing.elapsed_seconds = elapsed;
+        const result = renderTimedFixture(h, report);
+        assert.equal(result.querySelectorAll('.r1cs-timing-value')[2].textContent, 'Not recorded');
+        assert.match(result.querySelector('.is-mismatch').textContent, /could not be matched/);
+    }
+});
+
+test('local R1CS cancellation has no browser-derived total or backend timestamp evidence', async () => {
+    const h = harness();
+    await h.open('demo.r1cs', h.r1cs());
+    await startAnalysis(h);
+    const cancelled = h.run('stopAnalysis()');
+    const stored = h.run("openFiles['demo.r1cs'].result.message");
+    assert.equal(stored.verdict, 'cancelled');
+    assert.equal(Object.hasOwn(stored, 'elapsed_seconds'), false);
+    assert.equal(Object.hasOwn(stored, 'timing'), false);
+    const result = h.document.getElementById('result');
+    assert.equal(result.querySelectorAll('.r1cs-check-card').length, 0);
+    assert.equal(result.querySelector('.r1cs-timing-note').textContent, 'Backend timing: Not recorded.');
+    h.requests.at(-1).resolve({ok: true});
+    await cancelled;
+});

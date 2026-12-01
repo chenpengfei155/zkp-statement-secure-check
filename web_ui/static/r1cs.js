@@ -73,6 +73,92 @@ function appendCheckSummary(container, checks, elapsedSeconds, displayUnknownAsC
     container.append(summary);
 }
 
+function backendRunTiming(report) {
+    const timing = report?.timing;
+    return timing && timing.version === 1 && timing.source === 'backend'
+        && timing.clock === 'monotonic' ? timing : null;
+}
+
+function backendTimingLogLines(report) {
+    const timing = backendRunTiming(report);
+    return Array.isArray(timing?.log_lines)
+        ? timing.log_lines.filter(line => typeof line === 'string').slice(0, 3) : [];
+}
+
+function backendTimestamp(value) {
+    // Preserve the server's offset and fractional precision, including microseconds.
+    // Browser-local clocks are never used to reconstruct missing report timestamps.
+    if (typeof value !== 'string'
+        || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$/.test(value)
+        || !Number.isFinite(Date.parse(value))) return null;
+    return value.replace('T', ' ').replace(/Z$/, ' UTC')
+        .replace(/([+-]\d{2}:\d{2})$/, ' UTC$1');
+}
+
+function appendRunTiming(container, report) {
+    const timing = backendRunTiming(report);
+    const panel = document.createElement('section');
+    panel.className = 'r1cs-run-timing';
+    panel.ariaLabel = 'Backend analysis timing';
+    const note = (message, className = '') => {
+        const p = document.createElement('p');
+        p.className = `r1cs-timing-note ${className}`.trim();
+        p.textContent = message;
+        panel.append(p);
+    };
+    if (!timing) {
+        note('Backend timing: Not recorded.');
+        container.append(panel);
+        return;
+    }
+
+    const grid = document.createElement('dl');
+    grid.className = 'r1cs-timing-grid';
+    const measured = Number.isFinite(timing.elapsed_seconds) && timing.elapsed_seconds >= 0;
+    for (const [label, value, isTimestamp] of [
+        ['Start time', timing.started_at, true],
+        ['End time', timing.finished_at, true],
+        ['Measured interval', timing.elapsed_seconds, false],
+    ]) {
+        const item = document.createElement('div');
+        item.className = 'r1cs-timing-item';
+        const name = document.createElement('dt');
+        name.className = 'r1cs-timing-label';
+        name.textContent = label;
+        const body = document.createElement('dd');
+        body.className = 'r1cs-timing-value';
+        const stamp = isTimestamp ? backendTimestamp(value) : null;
+        if (stamp) {
+            const time = document.createElement('time');
+            time.dateTime = value;
+            time.textContent = stamp;
+            body.append(time);
+        } else {
+            body.textContent = isTimestamp || !measured ? 'Not recorded'
+                : `${value.toFixed(6)} seconds`;
+        }
+        item.append(name, body);
+        grid.append(item);
+    }
+    panel.append(grid);
+    if (measured && Number.isFinite(report.elapsed_seconds) && report.elapsed_seconds >= 0) {
+        // The legacy total is rounded in Python. Allow a half-centisecond rounding
+        // boundary (including ties) without replacing either original report value.
+        const tolerance = 0.005001;
+        if (Math.abs(report.elapsed_seconds - timing.elapsed_seconds) > tolerance) {
+            note('Measured interval differs from Total Detection Time; review the report.', 'is-mismatch');
+        } else {
+            note('Total Detection Time is the measured interval rounded to two decimal places.');
+        }
+    } else {
+        note('Timing values could not be matched to a recorded Total Detection Time.', 'is-mismatch');
+    }
+    if (timing.wall_clock_adjusted === true) {
+        note('The server clock changed during this run; the measured interval uses a monotonic clock.');
+    }
+    container.append(panel);
+}
+
 class R1CSViewer {
     constructor(panel) {
         this.panel = panel;
@@ -237,6 +323,7 @@ function renderR1CSReport(container, report) {
     };
     const logLine = (level, message) => `[${level}]`.padEnd(13) + message;
     const lines = [
+        ...backendTimingLogLines(report),
         logLine('Info', `File: ${report.filename || 'Not provided'}`),
         logLine('Info', `Engine: State Verifier | Solver: ${report.solver || 'cvc5'}`),
         logLine('Info', checks ? 'Uniqueness, satisfiability and structural checks.'
@@ -263,6 +350,7 @@ function renderR1CSReport(container, report) {
     lines.push('', '='.repeat(50), `Result: ${displayVerdict === 'clean' ? 'success' : displayVerdict}`);
     container.append(element('h3', 'Analysis Result'));
     appendCheckSummary(container, checks, report.elapsed_seconds, true);
+    appendRunTiming(container, report);
     container.append(element('pre', lines.join('\n'), 'r1cs-result-output'));
     for (const check of checks || []) {
         if (!check.findings?.length) continue;
@@ -367,6 +455,7 @@ function renderCircomReport(container, report) {
     };
     const logLine = (level, message) => `[${level}]`.padEnd(13) + message;
     const lines = [
+        ...backendTimingLogLines(report),
         logLine('Info', `File: ${report.filename || 'Not provided'}`),
         logLine('Info', 'Engine: CirVerify | Source-level Circom checks.'),
         logLine('Info', 'Dependency, constraint and data-flow checks.'),
@@ -389,6 +478,7 @@ function renderCircomReport(container, report) {
     container.style.display = 'block';
     container.append(element('h3', 'Analysis Result'));
     appendCheckSummary(container, checks, report.elapsed_seconds);
+    appendRunTiming(container, report);
     container.append(element('pre', lines.join('\n'), 'r1cs-result-output'));
 
     if (report.diagnostics?.length) {

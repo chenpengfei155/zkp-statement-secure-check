@@ -2,6 +2,7 @@
 
 from pathlib import Path
 import copy
+from datetime import datetime
 import json
 import sys
 import tempfile
@@ -84,16 +85,29 @@ class IsolatedAnalysisTests(unittest.TestCase):
         self.source.write_text(code, encoding='utf-8')
         return analyze_source(self.source, filename='circuit.circom', **kwargs)
 
+    def assert_backend_timing(self, result):
+        timing = result['timing']
+        self.assertEqual(timing['source'], 'backend')
+        self.assertEqual(timing['clock'], 'monotonic')
+        self.assertEqual(result['elapsed_seconds'], round(timing['elapsed_seconds'], 2))
+        self.assertGreaterEqual(timing['elapsed_seconds'], 0)
+        self.assertTrue(timing['analysis_id'])
+        for key in ('started_at', 'finished_at'):
+            self.assertIsNotNone(datetime.fromisoformat(timing[key]).utcoffset())
+        self.assertEqual(len(timing['log_lines']), 3)
+
     def test_actual_success_and_findings(self):
         result = self.analyze(VALID)
         self.assertEqual(result['status'], 'completed', result)
         self.assertEqual(result['verdict'], 'safe')
         self.assertEqual(result['warning_count'], 0)
         self.assertEqual(result['filename'], 'circuit.circom')
+        self.assert_backend_timing(result)
         result = self.analyze(WARNING)
         self.assertEqual(result['status'], 'completed', result)
         self.assertEqual(result['verdict'], 'warning')
         self.assertGreater(result['warning_count'], 0)
+        self.assert_backend_timing(result)
 
     def test_missing_dependency_syntax_and_library_remain_distinct(self):
         cases = [
@@ -131,6 +145,7 @@ class IsolatedAnalysisTests(unittest.TestCase):
             started = time.monotonic()
             result = analyze_source(self.source, timeout_seconds=0.2)
             self.assertEqual(result['reason'], 'timeout', result)
+            self.assert_backend_timing(result)
             self.assertLess(time.monotonic() - started, 8)
             cancelled = threading.Event()
             timer = threading.Timer(0.3, cancelled.set)
@@ -140,6 +155,7 @@ class IsolatedAnalysisTests(unittest.TestCase):
             finally:
                 timer.cancel()
             self.assertEqual(result['status'], 'cancelled', result)
+            self.assert_backend_timing(result)
         self.assertEqual(len(processes), 2)
         self.assertTrue(all(process.poll() is not None for process in processes))
         self.assertTrue(all(not path.exists() for path in temporary_paths))
@@ -179,9 +195,63 @@ class IsolatedAnalysisTests(unittest.TestCase):
     def test_cancelled_before_spawn_and_invalid_deadline(self):
         result = analyze_source(self.root / 'missing.circom', cancelled=lambda: True)
         self.assertEqual(result['status'], 'cancelled')
+        self.assert_backend_timing(result)
         for timeout in (0, -1, float('inf'), float('nan')):
             result = analyze_source(self.source, timeout_seconds=timeout)
             self.assertEqual(result['reason'], 'configuration_error')
+            self.assert_backend_timing(result)
+
+    def test_parent_replaces_untrusted_worker_timing(self):
+        self.source.write_text(VALID, encoding='utf-8')
+        graphs = {'main': SimpleNamespace(name='main')}
+        reports = {'main': {key: [] for key, _ in SOURCE_CHECKS}}
+        candidate = build_source_report(graphs, reports, elapsed_seconds=99999)
+        candidate['timing'] = {'source': 'backend', 'analysis_id': 'forged-worker-time',
+                               'started_at': '2099-01-01T00:00:00+00:00',
+                               'finished_at': '2099-01-02T00:00:00+00:00'}
+        worker = self.root / 'timing_worker.py'
+        worker.write_text('import pathlib,sys\npathlib.Path(sys.argv[2]).write_text('
+                          + repr(json.dumps(candidate)) + ', encoding="utf-8")\n', encoding='utf-8')
+        with patch.object(source_analysis, 'WORKER', worker):
+            result = analyze_source(self.source)
+        self.assertEqual(result['status'], 'completed')
+        self.assert_backend_timing(result)
+        self.assertNotEqual(result['timing']['analysis_id'], 'forged-worker-time')
+        self.assertNotEqual(result['timing']['started_at'], candidate['timing']['started_at'])
+        self.assertNotEqual(result['elapsed_seconds'], 99999)
+
+    def test_source_endpoint_stays_before_cleanup_but_cleanup_failure_resamples(self):
+        self.source.write_text(VALID, encoding='utf-8')
+        real_directory = source_analysis.tempfile.TemporaryDirectory
+        real_sample = source_analysis.AnalysisTiming.sample
+        for cleanup_fails in (False, True):
+            with self.subTest(cleanup_fails=cleanup_fails):
+                order = []
+                def sample(timer):
+                    order.append('sample')
+                    return real_sample(timer)
+                def directory(*args, **kwargs):
+                    folder = real_directory(*args, dir=self.root, **kwargs)
+                    cleanup = folder.cleanup
+                    def recorded_cleanup():
+                        order.append('cleanup')
+                        cleanup()
+                        if cleanup_fails:
+                            raise OSError('deliberate cleanup failure')
+                    folder.cleanup = recorded_cleanup
+                    return folder
+                with patch.object(source_analysis.tempfile, 'TemporaryDirectory', side_effect=directory), \
+                        patch.object(source_analysis.AnalysisTiming, 'sample', autospec=True, side_effect=sample):
+                    result = analyze_source(self.source)
+                self.assert_backend_timing(result)
+                if cleanup_fails:
+                    self.assertEqual(order, ['sample', 'cleanup', 'sample'])
+                    self.assertEqual(result['reason'], 'worker_error')
+                    self.assertEqual(result['timing']['scope'], 'source_analysis_through_cleanup_error')
+                else:
+                    self.assertEqual(order, ['sample', 'cleanup'])
+                    self.assertEqual(result['status'], 'completed')
+                    self.assertEqual(result['timing']['scope'], 'source_analysis_before_cleanup')
 
 
 if __name__ == '__main__':

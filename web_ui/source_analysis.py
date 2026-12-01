@@ -11,6 +11,7 @@ import tempfile
 import time
 
 from cirverify.source_report import SOURCE_CHECKS, incomplete_source_report
+from web_ui.analysis_timing import AnalysisTiming
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKER = Path(__file__).with_name('source_worker.py')
@@ -68,20 +69,30 @@ def _valid_report(report):
 
 def analyze_source(file_path, *, filename=None, timeout_seconds=150, cancelled=None):
     """Return a report even when a child times out, crashes, or cannot be started."""
-    started = time.monotonic()
+    timing = AnalysisTiming('source_analysis_before_cleanup')
+    started = timing.started_monotonic
+    finished_sample = None
+    timing_scope = None
     job = process = None
     result = None
     directory = None
-    def incomplete(reason, diagnostics=None):
+    def incomplete(reason, diagnostics=None, *, scope=None):
+        nonlocal finished_sample, timing_scope
+        finished_sample = timing.sample()
+        timing_scope = scope
         return incomplete_source_report(reason, filename=filename,
-                                        elapsed_seconds=time.monotonic() - started,
+                                        elapsed_seconds=finished_sample[0] - started,
                                         diagnostics=diagnostics, stage='execution')
     try:
         timeout_seconds = float(timeout_seconds)
         if not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
-            return incomplete('configuration_error', ['Source timeout must be a finite positive number of seconds.'])
+            result = incomplete('configuration_error', ['Source timeout must be a finite positive number of seconds.'])
+            timing.attach(result, sample=finished_sample)
+            return result
         if cancelled and cancelled():
-            return incomplete('cancelled')
+            result = incomplete('cancelled')
+            timing.attach(result, sample=finished_sample)
+            return result
         source = Path(file_path).resolve(strict=True)
         directory = tempfile.TemporaryDirectory(prefix='cirverify_source_')
         output = Path(directory.name) / 'result.json'
@@ -119,7 +130,10 @@ def analyze_source(file_path, *, filename=None, timeout_seconds=150, cancelled=N
             else:
                 candidate = json.loads(output.read_text(encoding='utf-8'))
                 result = candidate if _valid_report(candidate) else incomplete('worker_error', ['Invalid worker result.'])
-                result['elapsed_seconds'] = round(time.monotonic() - started, 2)
+                # Match the existing parent duration: worker launch through
+                # report validation, before process/temporary-file cleanup.
+                # The parent owns timing, including when the worker supplies it.
+                finished_sample = timing.sample()
     except Exception as error:
         result = incomplete('worker_error', [f'{type(error).__name__}: {error}'])
     finally:
@@ -137,11 +151,14 @@ def analyze_source(file_path, *, filename=None, timeout_seconds=150, cancelled=N
                     if stream is not None:
                         stream.close()
         except Exception as error:
-            result = incomplete('worker_error', [f'Could not clean up analysis process: {error}'])
+            result = incomplete('worker_error', [f'Could not clean up analysis process: {error}'],
+                                scope='source_analysis_through_cleanup_error')
         finally:
             if directory is not None:
                 try:
                     directory.cleanup()
                 except OSError as error:
-                    result = incomplete('worker_error', [f'Could not clean up analysis temporary files: {error}'])
+                    result = incomplete('worker_error', [f'Could not clean up analysis temporary files: {error}'],
+                                        scope='source_analysis_through_cleanup_error')
+    timing.attach(result, sample=finished_sample, scope=timing_scope)
     return result

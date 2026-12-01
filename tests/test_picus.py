@@ -4,12 +4,14 @@ from io import BytesIO
 from pathlib import Path
 import sys
 import threading
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / 'src')]
 from web_ui import app as web
+from web_ui import picus
 from web_ui.picus import PicusEngine, empty_report, valid_checks
 from web_ui.picus_worker import PicusOutput, SatisfiabilityOutput, REVISION
 from web_ui.r1cs_store import R1CSStore
@@ -105,6 +107,60 @@ class LogTests(unittest.TestCase):
                 engine = PicusEngine()
             self.assertFalse(engine.status()['ready'])
             self.assertIn('configuration', engine.status()['reason'])
+
+
+class ParentTimingTests(unittest.TestCase):
+    def test_r1cs_measures_through_cleanup_and_replaces_worker_timing(self):
+        engine = PicusEngine(picus.PicusConfig(timeout_seconds=5))
+        reader = SimpleNamespace(path=Path('unused-in-this-isolation-test.r1cs'))
+        real_sample = picus.AnalysisTiming.sample
+        for verdict in ('safe', 'cancelled', 'error'):
+            with self.subTest(verdict=verdict):
+                order = []
+                report = empty_report(verdict, 'completed' if verdict == 'safe' else verdict)
+                if verdict == 'safe':
+                    for check in report['checks']:
+                        check['status'] = 'pass'
+                report['elapsed_seconds'] = 99999
+                report['timing'] = {'analysis_id': 'forged-worker-time', 'source': 'backend'}
+                class Directory:
+                    def __enter__(self):
+                        return 'unused-test-directory'
+                    def __exit__(self, *args):
+                        order.append('cleanup')
+                def analyze(*args, **kwargs):
+                    order.append('analysis')
+                    return report
+                def sample(timer):
+                    order.append('sample')
+                    return real_sample(timer)
+                with patch.object(picus.tempfile, 'TemporaryDirectory', return_value=Directory()), \
+                        patch.object(engine, '_analyze_in_directory', side_effect=analyze), \
+                        patch.object(picus.AnalysisTiming, 'sample', autospec=True, side_effect=sample):
+                    result = engine.analyze(reader, cancelled=lambda: False, progress=lambda _: None)
+                self.assertEqual(order, ['analysis', 'cleanup', 'sample'])
+                self.assertEqual(result['verdict'], verdict)
+                timing = result['timing']
+                self.assertEqual(timing['source'], 'backend')
+                self.assertEqual(timing['clock'], 'monotonic')
+                self.assertEqual(timing['scope'], 'r1cs_analysis_including_cleanup')
+                self.assertNotEqual(timing['analysis_id'], 'forged-worker-time')
+                self.assertEqual(result['elapsed_seconds'], round(timing['elapsed_seconds'], 2))
+                self.assertNotEqual(result['elapsed_seconds'], 99999)
+
+    def test_r1cs_not_started_paths_do_not_fabricate_backend_intervals(self):
+        engine = PicusEngine()
+        with patch.object(picus, 'AnalysisTiming') as timer, \
+                patch.object(engine, '_analyze_in_directory') as analyze:
+            report = engine.analyze(None, cancelled=lambda: True, progress=lambda _: None)
+            self.assertEqual(report['verdict'], 'cancelled')
+            self.assertNotIn('timing', report)
+            timer.assert_not_called()
+            analyze.assert_not_called()
+            engine.configuration_error = 'invalid configuration'
+            with self.assertRaisesRegex(RuntimeError, 'invalid configuration'):
+                engine.analyze(None, cancelled=lambda: False, progress=lambda _: None)
+            timer.assert_not_called()
 
 
 class WebPicusTests(unittest.TestCase):

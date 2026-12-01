@@ -266,6 +266,14 @@
             font-size: 15px;
             line-height: 1.8;
         }
+        .r1cs-run-timing { margin: -4px 0 22px; padding: 14px 18px; border: 1px solid rgba(148, 163, 184, .42); border-radius: 10px; background: rgba(255, 255, 255, .72); color: #334155; }
+        .r1cs-timing-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin: 0; }
+        .r1cs-timing-item { min-width: 0; }
+        .r1cs-timing-label { margin-bottom: 5px; color: #475569; font-size: 13px; font-weight: 700; }
+        .r1cs-timing-value { margin: 0; min-width: 0; color: #172554; font: 14px/1.6 Consolas, 'Courier New', monospace; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+        .r1cs-report .r1cs-timing-note { margin: 8px 0 0; color: #64748b; font-size: 12px; line-height: 1.5; }
+        .r1cs-run-timing > .r1cs-timing-note:first-child { margin-top: 0; }
+        .r1cs-report .r1cs-timing-note.is-mismatch { color: #b45309; }
         .r1cs-report h4 { margin: 18px 0 10px; }
         .r1cs-report .report-table-wrap { overflow-x: auto; }
         .r1cs-report table { width: 100%; border-collapse: collapse; font-size: 14px; }
@@ -557,6 +565,7 @@
             .header-actions { width: 100%; }
             .docs-link, .header-analyze, .header-stop { flex: 1; }
             .r1cs-check-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+            .r1cs-timing-grid { grid-template-columns: 1fr; gap: 10px; }
         }
         @media (max-width: 700px) {
             body { padding: 0; }
@@ -688,7 +697,7 @@
 
     <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.2/codemirror.min.js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.2/mode/clike/clike.min.js"></script>
-    <script src="{{ url_for('static', filename='r1cs.js', v='state-verifier-1') }}"></script>
+    <script src="{{ url_for('static', filename='r1cs.js', v='state-verifier-timing-1') }}"></script>
     <script>
         // Nginx mounts this app below /zkp/ while Flask still receives the
         // stripped path.  Keep every browser request inside that mount.
@@ -1214,7 +1223,7 @@
             const state = currentAnalysisState;
             if (state && state.kind === 'r1cs') {
                 const message = {filename: state.metadata.filename, verdict: 'cancelled',
-                    reason: 'cancelled', elapsed_seconds: Math.max(0, Math.round((Date.now() - state.analysisStarted) / 100) / 10), logs: []};
+                    reason: 'cancelled', logs: []};
                 state.result = {type: 'r1cs', message};
                 if (openFiles[activeFile] === state) showResult('r1cs', message);
             } else {
