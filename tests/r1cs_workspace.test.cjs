@@ -180,7 +180,7 @@ test('R1CS Analyze dispatches by id and preserves reports across tab switches wi
     assert.deepEqual(JSON.parse(request.options.body), {});
     const stream = h.streams.at(-1);
     stream.emit({type: 'progress', data: {message: 'Solving', elapsed_seconds: 3}});
-    assert.equal(h.document.getElementById('progressBar').textContent, 'Picus');
+    assert.equal(h.document.getElementById('progressBar').textContent, 'State Verifier');
     assert.match(h.document.getElementById('progressText').textContent, /Solving.*3s/);
     await h.open('source.circom', {kind: 'circom', content: 'edited source'});
     stream.emit({type: 'complete', result: reportFixture()});
@@ -330,7 +330,7 @@ test('Picus counterexamples preserve decimal strings, highlight differences and 
     assert.ok(values.includes(big));
     assert.ok(values.includes('Not provided'));
     assert.equal(result.className, 'result warning r1cs-report');
-    assert.match(result.querySelector('.r1cs-result-output').textContent, /\[Warning\]\s+Picus found an underconstrained circuit/);
+    assert.match(result.querySelector('.r1cs-result-output').textContent, /\[Warning\]\s+State Verifier found an underconstrained circuit/);
     assert.equal(result.querySelectorAll('.picus-difference').length, 1);
     assert.equal(result.querySelector('.picus-raw-log').textContent, '<script>bad()</script>');
     assert.equal(result.querySelectorAll('script').length, 0);

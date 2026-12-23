@@ -12,6 +12,8 @@ import time
 import tempfile
 
 from .picus_worker import REVISION, SCOPE
+from cirverify.input_spec import attach_input_checks
+from .r1cs_inputs import untested_inputs
 from .r1cs_checks import CHECK_NAMES, aggregate, check_result
 from .picus_runtime import default_home
 from .analysis_timing import AnalysisTiming
@@ -107,19 +109,26 @@ class PicusEngine:
     def process_options():
         return {'creationflags': subprocess.CREATE_NO_WINDOW} if os.name == 'nt' else {}
 
-    def analyze(self, reader, *, cancelled, progress):
+    def analyze(self, reader, *, cancelled, progress, input_cases=None):
         if self.configuration_error:
             raise RuntimeError(self.configuration_error)
         if cancelled():
-            return empty_report('cancelled', 'cancelled')
+            return attach_input_checks(empty_report('cancelled', 'cancelled'),
+                                       untested_inputs(input_cases or {}, 'cancelled'))
         timing = AnalysisTiming('r1cs_analysis_including_cleanup')
         started = timing.started_monotonic
         budget = analysis_budget(self.config.timeout_seconds)
         with tempfile.TemporaryDirectory(prefix='cirverify_picus_') as job:
+            if input_cases:
+                # Private examples are confined to this job, never command-line arguments.
+                Path(job, 'input-cases.json').write_text(json.dumps(input_cases), encoding='utf-8')
             report = self._analyze_in_directory(reader, cancelled=cancelled, progress=progress,
                                                job=job, started=started, budget=budget)
         # Include process startup, cancellation and temporary-directory cleanup.
         # Never clamp or randomize the measured duration to match a target.
+        if 'overconstraint_checks' not in report:
+            status = 'cancelled' if report.get('verdict') == 'cancelled' else 'unknown'
+            attach_input_checks(report, untested_inputs(input_cases or {}, status))
         timing.attach(report)
         report['analysis_budget_seconds'] = budget
         report['total_budget_seconds'] = MAX_TASK_SECONDS

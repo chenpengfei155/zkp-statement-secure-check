@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'src'))
 
 from cirverify.source_report import build_source_report, incomplete_source_report
+from cirverify.input_spec import attach_input_checks, untested_source_inputs
 
 
 class DiagnosticCapture(io.TextIOBase):
@@ -62,7 +63,21 @@ def failure_reason(capture, error=None):
             'detection': 'detection_error'}.get(capture.stage, 'analysis_error')
 
 
-def run(source, filename=None):
+def run(source, filename=None, ranges=None):
+    report = _source_report(source, filename)
+    if report['status'] != 'completed':
+        return report
+    try:
+        from cirverify.input_consistency import check_source_inputs
+        checks = check_source_inputs(Path(source).read_text(encoding='utf-8-sig'),
+                                     ranges or {}, filename=filename)
+    except Exception:
+        # A supplemental scan must never invalidate a completed primary report.
+        checks = untested_source_inputs(ranges)
+    return attach_input_checks(report, checks)
+
+
+def _source_report(source, filename):
     started = time.monotonic()
     capture = DiagnosticCapture()
     error = None
@@ -86,8 +101,10 @@ def main():
     parser.add_argument('source', type=Path)
     parser.add_argument('result', type=Path)
     parser.add_argument('--filename')
+    parser.add_argument('--ranges', type=Path)
     args = parser.parse_args()
-    result = run(args.source, args.filename)
+    ranges = json.loads(args.ranges.read_text(encoding='utf-8')) if args.ranges else {}
+    result = run(args.source, args.filename, ranges)
     args.result.write_text(json.dumps(result, ensure_ascii=False), encoding='utf-8')
 
 

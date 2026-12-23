@@ -119,14 +119,15 @@ def _assertion(query, parts, prime, checkpoint):
     query.write(f'(assert (= (ff.mul {a} {b}) {c}))\n')
 
 
-def write_satisfiability_query(reader, query_path, checkpoint=lambda: None):
-    """Generate the unrestricted solver query only if witness checks need it."""
+def write_satisfiability_query(reader, query_path, checkpoint=lambda: None, *, finish=True):
+    """Write all constraints. An input test appends its fixed inputs before check-sat."""
     with open(query_path, 'w', encoding='ascii') as query:
         _declarations(query, reader, checkpoint)
         for row in reader.iter_constraints():
             checkpoint()
             _assertion(query, _terms(row), reader.prime, checkpoint)
-        query.write('(check-sat)\n')
+        if finish:
+            query.write('(check-sat)\n')
 
 
 def prepare_checks(reader, query_path=None, checkpoint=lambda: None, *,

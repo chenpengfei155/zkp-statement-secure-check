@@ -560,7 +560,46 @@
         .r1cs-check-summary { grid-template-columns: repeat(3, minmax(0, 1fr)); }
         .r1cs-check-status { text-transform: uppercase; }
         .r1cs-check-name { color: #172554; }
+        .input-checks {
+            margin: 18px 0 0;
+            border: 1px solid #cadcf1;
+            border-radius: 14px;
+            background: #f7fbff;
+            color: #314464;
+            font-size: 14px;
+            line-height: 1.55;
+        }
+        .input-checks summary { padding: 13px 18px; color: #1e3558; font-size: 16px; font-weight: 700; cursor: pointer; }
+        .input-checks summary span { color: #47648a; margin-left: 10px; font-size: 14px; font-weight: 500; }
+        .input-checks-body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); gap: 20px; padding: 0 18px 16px; }
+        .input-checks p + p { margin-top: 8px; }
+        .input-checks code { color: #28479f; overflow-wrap: anywhere; }
+        .input-checks-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 8px; }
+        .input-checks-actions label { margin-right: auto; font-weight: 700; }
+        .input-checks-actions button { padding: 5px 10px; font-size: 13px; color: #314464; background: white; border: 1px solid #cadcf1; }
+        .input-checks-actions button:hover:not(:disabled) { background: #e7f2ff; }
+        .input-checks-actions button:disabled { color: #788ca7; background: #eef3f8; transform: none; }
+        #inputSpec {
+            padding: 10px 12px;
+            display: block;
+            width: 100%;
+            resize: vertical;
+            min-height: 100px;
+            border-radius: 9px;
+            border: 1px solid #b7cde9;
+            background: white;
+            color: #1e3558;
+            font: 14px/1.5 Consolas, monospace;
+        }
+        #inputSpecError, #inputExampleReview { color: #9c3416; font-weight: 600; }
+        .input-check-results { margin: 0 0 20px; color: #1e3558; }
+        .input-check-results h4 { margin: 0 0 10px; font-size: 18px; }
+        .input-check-results .r1cs-check-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-bottom: 10px; }
+        .input-check-results details { grid-column: 1 / -1; color: #314464; min-width: 0; overflow-wrap: anywhere; }
+        .input-check-results summary { cursor: pointer; font-weight: 700; }
+        .input-check-results ul { padding: 4px 0 0 20px; line-height: 1.6; }
         @media (max-width: 900px) {
+            .input-checks-body, .input-check-results .r1cs-check-summary { grid-template-columns: 1fr; }
             .header { align-items: flex-start; flex-direction: column; }
             .header-actions { width: 100%; }
             .docs-link, .header-analyze, .header-stop { flex: 1; }
@@ -677,6 +716,46 @@
                 </div>
             </div>
             
+            <details id="inputChecks" class="input-checks">
+                <summary>Overconstraint checks <span id="inputSpecStatus"></span></summary>
+                <div class="input-checks-body">
+                    <div id="inputSpecHelp">
+                        <div id="circomInputHelp">
+                            <p><strong>Constraint conflicts</strong> are checked automatically.</p>
+                            <p>To check for overly restrictive inputs, provide the intended inclusive
+                                <code>ranges</code> using bare input names such as <code>age</code>.
+                                Leave this blank to skip the range check.</p>
+                        </div>
+                        <div id="r1csInputHelp" hidden>
+                            <p><strong id="inputWireNames"></strong></p>
+                            <div id="inputCaseHelp">
+                                <p>Provide <code>valid_inputs</code> or <code>boundary_inputs</code> with every input wire
+                                    set in each case. Use up to 16 cases per group and integers from 0 to p − 1.</p>
+                                <p>For independent inputs, supply inclusive <code>ranges</code> to test up to 16 endpoints.
+                                    Other inputs keep their first valid value. Without a valid case, provide all ranges
+                                    and their lower bounds become the defaults. Explicit boundary cases replace generated ones.</p>
+                            </div>
+                        </div>
+                        <p>Use test data only. Analyze now sends these values to the server.
+                            Quote large integers as decimal strings.</p>
+                    </div>
+                    <div>
+                        <div class="input-checks-actions">
+                            <label for="inputSpec">Optional input specification (JSON)</label>
+                            <button type="button" id="inputSpecExample">Insert example</button>
+                            <button type="button" id="clearInputSpec">Reset</button>
+                        </div>
+                        <textarea id="inputSpec" rows="6" autocomplete="off" spellcheck="false"
+                            aria-describedby="inputSpecHelp inputSpecError"></textarea>
+                        <label id="inputExampleReview" hidden>
+                            <input type="checkbox" id="inputExampleConfirmed" autocomplete="off">
+                            I reviewed the example and want to test these values.
+                        </label>
+                        <p id="inputSpecError" role="alert"></p>
+                    </div>
+                </div>
+            </details>
+
             <div id="loading" class="loading">
                 <div class="spinner"></div>
                 <p>Analyzing circuit...</p>
@@ -697,7 +776,7 @@
 
     <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.2/codemirror.min.js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.2/mode/clike/clike.min.js"></script>
-    <script src="{{ url_for('static', filename='r1cs.js', v='state-verifier-timing-1') }}"></script>
+    <script src="{{ url_for('static', filename='r1cs.js', v='overconstraint-1') }}"></script>
     <script>
         // Nginx mounts this app below /zkp/ while Flask still receives the
         // stripped path.  Keep every browser request inside that mount.
@@ -710,11 +789,22 @@
         let openFiles = {};
         let activeFile = null;
         let scratchCode = '';
+        let scratchInputs = {};
         let sourceFolderFiles = [];
         let workspaceGeneration = 0;
         let uploadSequence = 0;
         const latestUploads = new Map();
         const r1csViewer = new R1CSViewer(document.getElementById('r1csPanel'));
+        const inputChecks = new InputChecks(invalidateResult);
+        inputChecks.show(scratchInputs);
+
+        function invalidateResult(state) {
+            state.revision = (state.revision || 0) + 1;
+            state.result = null;
+            if (state === (openFiles[activeFile] || scratchInputs)) {
+                document.getElementById('result').style.display = 'none';
+            }
+        }
         
         // Initialize CodeMirror
         const editor = CodeMirror.fromTextArea(document.getElementById('codeInput'), {
@@ -730,8 +820,20 @@
         });
         editor.on('change', () => {
             const state = openFiles[activeFile];
-            if (state && state.kind === 'circom') state.content = editor.getValue();
-            else if (!activeFile) scratchCode = editor.getValue();
+            const code = editor.getValue();
+            if (state?.kind === 'circom' && state.content !== code) {
+                state.content = code;
+                invalidateResult(state);
+                // A source file may also be an include of another open entry.
+                if (sourceFolderFiles.includes(state.file)) {
+                    for (const other of Object.values(openFiles)) {
+                        if (other !== state && sourceFolderFiles.includes(other.file)) invalidateResult(other);
+                    }
+                }
+            } else if (!activeFile && scratchCode !== code) {
+                scratchCode = code;
+                invalidateResult(scratchInputs);
+            }
         });
 
         function releaseR1CS(state) {
@@ -913,6 +1015,7 @@
             
             activeFile = path;
             const state = openFiles[path];
+            inputChecks.show(state);
             if (state.kind === 'r1cs') {
                 document.getElementById('workspace').classList.add('r1cs-active');
                 editor.getWrapperElement().style.display = 'none';
@@ -959,6 +1062,7 @@
                 } else {
                     activeFile = null;
                     showSourceWorkspace();
+                    inputChecks.show(scratchInputs);
                     editor.setValue(scratchCode);
                     document.getElementById('result').style.display = 'none';
                 }
@@ -1050,6 +1154,17 @@
             
             // Build and render file tree
             sourceFolderFiles = circomFiles;
+            // Same relative names in a different folder must start with fresh input conditions.
+            for (const file of circomFiles) {
+                const path = file.webkitRelativePath || file.name;
+                if (openFiles[path] && openFiles[path].file !== file) {
+                    invalidateResult(openFiles[path]);
+                    delete openFiles[path];
+                    document.querySelectorAll('.editor-tab').forEach(tab => {
+                        if (tab.dataset.path === path) tab.remove();
+                    });
+                }
+            }
             fileTree = buildFileTree(circomFiles);
             renderFileTree(fileTree, document.getElementById('fileTree'));
             
@@ -1074,9 +1189,24 @@
             const sourceState = openFiles[activeFile];
             if (analysisBusy) return;
             const isR1CS = sourceState && sourceState.kind === 'r1cs';
+            const owner = sourceState || scratchInputs;
+            if (inputChecks.state !== owner) return;
+            let inputSpec;
+            try {
+                inputSpec = inputChecks.read();
+            } catch (error) {
+                inputChecks.showError(error.message);
+                return;
+            }
+            const revision = owner.revision;
             const generation = ++analysisGeneration;
             const publish = (type, message) => {
-                if (generation !== analysisGeneration) return;
+                if (generation !== analysisGeneration || revision !== owner.revision) return;
+                // A missing supplemental report must not turn a requested check into a pass.
+                if (inputSpec && (type === 'r1cs' || type === 'circom') && message.verdict === 'safe'
+                        && !Array.isArray(message.overconstraint_checks)) {
+                    message = {...message, overconstraint_checks: [], overconstraint_status: 'unknown'};
+                }
                 if (sourceState) sourceState.result = {type, message};
                 if ((sourceState && openFiles[activeFile] === sourceState) || (!sourceState && !activeFile)) {
                     showResult(type, message);
@@ -1129,6 +1259,7 @@
                 let requestBody = isR1CS ? {} : {
                     code, filename: sourceState?.metadata?.filename || sourceState?.path || undefined
                 };
+                if (inputSpec) requestBody.input_spec = inputSpec;
                 if (!isR1CS && sourceState && sourceFolderFiles.some(
                     file => (file.webkitRelativePath || file.name) === sourceState.path)) {
                     requestBody.files = await Promise.all(sourceFolderFiles.map(async file => {
@@ -1137,6 +1268,10 @@
                     }));
                 }
                 if (generation !== analysisGeneration) return;
+                if (revision !== owner.revision) {
+                    cleanupAnalysis();
+                    return;
+                }
                 // Start analysis and get session ID
                 const response = await fetch(cirverifyUrl(isR1CS ? `/r1cs/${sourceState.id}/analyze` : '/analyze'), {
                     method: 'POST',
@@ -1151,6 +1286,10 @@
                 }
                 
                 if (!response.ok || data.error) {
+                    if (inputSpec && response.status === 400 && inputChecks.state === owner
+                            && revision === owner.revision) {
+                        inputChecks.showError(data.error || 'Check your input specification.');
+                    }
                     publish('error', data.error || 'Could not start analysis.');
                     cleanupAnalysis();
                     return;
@@ -1187,6 +1326,8 @@
                         } else if (message.report && message.report.kind === 'circom') {
                             publish('circom', {...message.report,
                                 filename: sourceState?.metadata?.filename || sourceState?.path || message.report.filename});
+                        } else if (inputSpec) {
+                            publish('warning', 'No input check report was returned. The specified inputs remain unverified.');
                         } else {
                             publish('success', message.result);
                         }
@@ -1314,7 +1455,9 @@
         // Show folder analysis result
         function showFolderResult(data) {
             const result = document.getElementById('result');
-            const hasFindings = data.results.some(item => item.warning_count > 0);
+            const fileVerdict = item => item.report
+                ? combinedVerdict(item.report.verdict, overconstraintResults(item.report, 'circom')) : 'unknown';
+            const hasFindings = data.results.some(item => item.warning_count > 0 || !['safe', 'not_applicable'].includes(fileVerdict(item)));
             result.className = 'result ' + (data.fail_count || hasFindings ? 'warning' : 'success');
             result.replaceChildren();
             const title = document.createElement('h3');
@@ -1326,7 +1469,7 @@
             for (const item of data.results) {
                 const details = document.createElement('details');
                 const summary = document.createElement('summary');
-                summary.textContent = `${item.file}: ${item.report?.verdict || 'unknown'}`;
+                summary.textContent = `${item.file}: ${fileVerdict(item) || 'unknown'}`;
                 const body = document.createElement('div');
                 renderCircomReport(body, item.report || {kind: 'circom', filename: item.file,
                     verdict: 'unknown', message: item.error || 'Analysis could not complete.', checks: []});
@@ -1372,9 +1515,12 @@
             r1csViewer.hide();
             activeFile = null;
             scratchCode = '';
+            scratchInputs = {};
+            inputChecks.show(scratchInputs);
             sourceFolderFiles = [];
             editor.setValue('');
             document.getElementById('exampleSelect').value = '';
+            document.getElementById('result').replaceChildren();
             document.getElementById('result').style.display = 'none';
             fileTree = {};
             openFiles = {};

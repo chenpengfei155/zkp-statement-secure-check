@@ -101,6 +101,10 @@ def build_source_report(graphs, reports, elapsed_seconds=None, filename=None):
 def summarize_source_analysis(report):
     if report.get('status') != 'completed':
         return report.get('message', _REASONS['analysis_error'])
+    if report.get('overconstraint_status') in ('warning', 'unknown', 'cancelled', 'error'):
+        return '\n'.join([f"Five primary checks — Total warnings: {report['warning_count']}"] + [
+            f"{item['name']}: {item['status']} — {item['message']}"
+            for item in report['overconstraint_checks']])
     status = ('Analysis completed with findings to review.' if report['warning_count']
               else 'Analysis completed successfully.')
     return f"{status}\nTotal warnings: {report['warning_count']}"

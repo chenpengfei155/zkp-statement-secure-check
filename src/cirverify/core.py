@@ -83,7 +83,7 @@ def generate_cdg(ast, param, list_function, list_template):
         return None
 
 
-def print_reports(graphs, reports):
+def print_reports(graphs, reports, *, primary_only=False):
     from Report import Report, ReportType
     from colorama import Fore
     to_print = {}
@@ -107,10 +107,11 @@ def print_reports(graphs, reports):
     print("\n" + "=" * 50)
     for report in to_print.values():
         report.show()
-    print(Fore.YELLOW + f"⚠ Total warnings: {total_reports}")
+    label = "Primary check warnings" if primary_only else "Total warnings"
+    print(Fore.YELLOW + f"⚠ {label}: {total_reports}")
 
 
-def report_to_file(graphs, reports, filename="report.json"):
+def report_to_file(graphs, reports, filename="report.json", *, input_checks=None):
     import json
     output = {}
     for graph in graphs.values():
@@ -134,6 +135,9 @@ def report_to_file(graphs, reports, filename="report.json"):
                     output[graph.name][vul][path] = []
                 if report.message not in output[graph.name][vul][path]:
                     output[graph.name][vul][path].append(report.message)
+    if input_checks is not None:
+        from .input_spec import attach_input_checks
+        output = attach_input_checks({"templates": output}, input_checks)
     with open(filename, "w", encoding="utf-8") as file:
         json.dump(output, file, indent=2)
 

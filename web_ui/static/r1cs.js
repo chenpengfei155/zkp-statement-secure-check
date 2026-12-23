@@ -24,12 +24,7 @@ function formatR1CSCombination(terms, prime, signed = true) {
     return parts.join('') || '0';
 }
 
-function r1csCheckDisplayMessage(check) {
-    if (check.status !== 'unknown') return verifierDisplayText(check.message || 'No additional details.');
-    return 'No anomalies detected during this run.';
-}
-
-function appendCheckSummary(container, checks, elapsedSeconds, displayUnknownAsClean = false) {
+function appendCheckSummary(container, checks, elapsedSeconds, additional = false) {
     const cards = Array.isArray(checks) ? [...checks] : [];
     if (Number.isFinite(elapsedSeconds) && elapsedSeconds >= 0) {
         cards.push({
@@ -44,11 +39,11 @@ function appendCheckSummary(container, checks, elapsedSeconds, displayUnknownAsC
     const statusInfo = check => {
         const {id, status} = check;
         if (status === 'time') return ['time', 'TIME'];
-        if (status === 'pass') return ['success', 'Clean'];
+        if (status === 'pass') return ['success', additional ? 'Passed' : 'Clean'];
         if (status === 'warning') return ['warning', 'Review'];
         if (status === 'fail') return [id === 'satisfiability' ? 'error' : 'warning', 'Review'];
         if (status === 'error') return ['error', 'Error'];
-        if (status === 'unknown') return displayUnknownAsClean ? ['success', 'Clean'] : ['unknown', 'Unknown'];
+        if (status === 'unknown') return ['unknown', 'Unknown'];
         if (status === 'skipped') return ['skipped', 'Skipped'];
         if (status === 'cancelled') return ['warning', 'Cancelled'];
         return ['error', 'Error'];
@@ -65,12 +60,89 @@ function appendCheckSummary(container, checks, elapsedSeconds, displayUnknownAsC
         name.textContent = check.name || check.id || 'Check';
         const message = document.createElement('div');
         message.className = 'r1cs-check-message';
-        message.textContent = displayUnknownAsClean
-            ? r1csCheckDisplayMessage(check) : check.message || 'No additional details.';
+        message.textContent = verifierDisplayText(check.message || 'No additional details.');
         card.append(badge, name, message);
+        const cases = Array.isArray(check.cases) && check.cases.length ? check.cases : null;
+        const detailsRows = cases || (Array.isArray(check.findings) ? check.findings : []);
+        if (additional && detailsRows.length) {
+            const details = document.createElement('details');
+            const title = document.createElement('summary');
+            title.textContent = `View ${cases ? 'cases' : 'details'} (${detailsRows.length})`;
+            const list = document.createElement('ul');
+            for (const finding of detailsRows) {
+                const item = document.createElement('li');
+                if (cases) {
+                    const reason = finding.reason && finding.reason !== 'completed' ? ` (${finding.reason})` : '';
+                    item.textContent = `${finding.label} · ${finding.status}${reason}`;
+                } else {
+                    const message = finding.message || 'No additional details.';
+                    const prefix = finding.line != null && !message.startsWith(`Line ${finding.line} `)
+                        ? `Line ${finding.line} · ` : '';
+                    item.textContent = prefix + message;
+                }
+                list.append(item);
+            }
+            details.append(title, list);
+            card.append(details);
+        }
         summary.append(card);
     }
     container.append(summary);
+}
+
+// Keep the original five checks and their server verdict intact. The UI also
+// accounts for additional warnings and inconclusive results in the run summary.
+function overconstraintResults(report, kind) {
+    if (!('overconstraint_checks' in report) && !('overconstraint_status' in report)) return null;
+    const expected = kind === 'r1cs'
+        ? {valid_input_satisfiability: 'Valid input satisfiability', boundary_inputs: 'Boundary inputs'}
+        : {constraint_conflicts: 'Constraint conflicts', input_ranges: 'Input ranges'};
+    const priority = ['warning', 'error', 'cancelled', 'unknown', 'pass', 'skipped'];
+    const rows = Array.isArray(report.overconstraint_checks) ? report.overconstraint_checks : [];
+    const checks = Object.entries(expected).map(([id, name]) => {
+        const matches = rows.filter(check => check?.id === id);
+        if (matches.length === 1 && priority.includes(matches[0].status)) return {name, ...matches[0]};
+        return {id, name, status: 'unknown', message: 'No complete result was received for this check.'};
+    });
+    const statuses = checks.map(check => check.status);
+    if ('overconstraint_status' in report) {
+        statuses.push(priority.includes(report.overconstraint_status) ? report.overconstraint_status : 'unknown');
+    }
+    const status = priority.find(value => statuses.includes(value));
+    return {checks, status};
+}
+
+function appendOverconstraintResults(container, extra) {
+    if (!extra) return;
+    const panel = document.createElement('section');
+    panel.className = 'input-check-results';
+    const heading = document.createElement('h4');
+    heading.textContent = 'Overconstraint checks';
+    panel.append(heading);
+    appendCheckSummary(panel, extra.checks, null, true);
+    container.append(panel);
+}
+
+function combinedVerdict(verdict, extra) {
+    return verdict === 'safe' && extra && !['pass', 'skipped'].includes(extra.status) ? extra.status : verdict;
+}
+
+function overconstraintMessage(status) {
+    return {
+        warning: 'Review the overconstraint findings.',
+        error: 'Overconstraint checks encountered an error.',
+        cancelled: 'Overconstraint checks were cancelled.',
+        unknown: 'Overconstraint checks did not reach a conclusion.',
+    }[status];
+}
+
+function appendInputLog(lines, extra, logLine) {
+    if (!extra) return;
+    for (const check of extra.checks) {
+        const level = {pass: 'Success', warning: 'Warning', skipped: 'Skipped',
+            error: 'Error', unknown: 'Unknown', cancelled: 'Cancelled'}[check.status];
+        lines.push(logLine(level || 'Unknown', String(check.name) + ': ' + (check.message || '')));
+    }
 }
 
 function backendRunTiming(report) {
@@ -157,6 +229,116 @@ function appendRunTiming(container, report) {
         note('The server clock changed during this run; the measured interval uses a monotonic clock.');
     }
     container.append(panel);
+}
+
+// Specifications live only in the open file's state. Never derive values from a
+// witness, re-use another file's specification or persist it in browser storage.
+class InputChecks {
+    constructor(onChange) {
+        this.onChange = onChange;
+        this.field = document.getElementById('inputSpec');
+        this.insert = document.getElementById('inputSpecExample');
+        this.clear = document.getElementById('clearInputSpec');
+        this.confirm = document.getElementById('inputExampleConfirmed');
+        this.error = document.getElementById('inputSpecError');
+        this.field.addEventListener('input', () => this.update(this.field.value, this.state.fromExample));
+        this.insert.onclick = () => this.update(this.example, true);
+        this.clear.onclick = () => this.update('', false);
+        this.confirm.onchange = () => this.update(this.field.value, true, this.confirm.checked);
+    }
+
+    show(state) {
+        this.state = state;
+        const isR1CS = state.kind === 'r1cs';
+        document.getElementById('circomInputHelp').hidden = isR1CS;
+        document.getElementById('r1csInputHelp').hidden = !isR1CS;
+        this.example = isR1CS ? this.wireExample(state.metadata) : '{"ranges": {"age": ["18", "100"]}}';
+        this.field.placeholder = this.example || 'No input specification is needed for this file';
+        document.getElementById('inputCaseHelp').hidden = !this.example;
+        this.field.disabled = !this.example;
+        this.field.value = state.inputDraft || '';
+        this.refresh();
+    }
+
+    wireExample(metadata) {
+        const first = 1 + metadata.public_outputs;
+        const count = metadata.public_inputs + metadata.private_inputs;
+        const span = (start, length) => !length ? 'none' :
+            length === 1 ? `w${start}` : `w${start}–w${start + length - 1}`;
+        document.getElementById('inputWireNames').textContent = count > 256
+            ? 'Sample checks support up to 256 input wires. Leave the specification blank for this file.'
+            : count
+            ? `Public inputs: ${span(first, metadata.public_inputs)} · Private inputs: ${span(first + metadata.public_inputs, metadata.private_inputs)}`
+            : 'No input wires in this file. Leave the specification blank.';
+        // Keep the example bounded when opening a large circuit. A range on one
+        // wire is sufficient when a complete valid input vector is provided.
+        if (!count || count > 256) return '';
+        const values = {};
+        for (let i = 0; i < count; i++) values['w' + (first + i)] = '0';
+        const key = 'w' + first;
+        return [
+            '{',
+            `  "valid_inputs": [${JSON.stringify(values)}],`,
+            `  "ranges": {"${key}": ["0", "1"]},`,
+            `  "boundary_inputs": [${JSON.stringify({...values, [key]: '1'})}]`,
+            '}',
+        ].join('\n');
+    }
+
+    update(text, fromExample, confirmed = false) {
+        if (this.field.value !== text) this.field.value = text;
+        this.state.inputDraft = text;
+        this.state.fromExample = Boolean(text.trim() && fromExample);
+        this.state.exampleConfirmed = confirmed;
+        this.onChange(this.state);
+        this.refresh();
+    }
+
+    refresh() {
+        this.error.textContent = '';
+        this.confirm.checked = Boolean(this.state.exampleConfirmed);
+        document.getElementById('inputExampleReview').hidden = !this.state.fromExample;
+        const configured = Boolean(this.field.value.trim());
+        this.insert.disabled = configured || !this.example;
+        this.clear.disabled = !this.field.value;
+        document.getElementById('inputSpecStatus').textContent =
+            this.state.fromExample && !this.confirm.checked ? 'Review example before running'
+            : configured ? 'Using custom inputs' : this.state.kind === 'r1cs'
+                ? 'Optional · no input cases' : 'Automatic conflict check · optional ranges';
+    }
+
+    read() {
+        if (this.field.value !== (this.state.inputDraft || '')) this.update(this.field.value, this.state.fromExample);
+        const raw = this.field.value.trim();
+        if (!raw) return null;
+        if (this.state.fromExample && !this.state.exampleConfirmed) {
+            throw new Error('Review and confirm the example values or reset this field before analyzing.');
+        }
+        let spec;
+        try {
+            spec = JSON.parse(raw, (key, value, context) => {
+                if (typeof value === 'number' && (!Number.isSafeInteger(value)
+                        || (context?.source && !/^-?\d+$/.test(context.source)))) {
+                    throw new Error('Use whole numbers. Enclose large integers in double quotes to preserve all digits.');
+                }
+                return value;
+            });
+        } catch (error) {
+            if (error instanceof SyntaxError) throw new Error('Check the JSON syntax. Use double quotes and remove trailing commas.');
+            throw error;
+        }
+        if (!spec || typeof spec !== 'object' || Array.isArray(spec)) {
+            throw new Error('Provide a JSON object or leave the specification blank.');
+        }
+        return Object.keys(spec).length ? spec : null;
+    }
+
+    showError(message) {
+        const panel = document.getElementById('inputChecks');
+        panel.open = true;
+        this.error.textContent = message;
+        panel.scrollIntoView({block: 'nearest'});
+    }
 }
 
 class R1CSViewer {
@@ -290,7 +472,6 @@ function renderR1CSReport(container, report) {
         not_applicable: {style: 'info', level: 'Info', message: 'No public outputs to check.'},
         warning: {style: 'warning', level: 'Warning', message: 'Analysis completed with findings to review.'},
         unsatisfiable: {style: 'error', level: 'Error', message: 'The constraints have no solution.'},
-        clean: {style: 'success', level: 'Success', message: 'No violations were detected during this run. Verification remains incomplete; see run details.'},
     };
     const checks = Array.isArray(report.checks) ? report.checks : null;
     if (checks) {
@@ -298,11 +479,19 @@ function renderR1CSReport(container, report) {
         outcomes.unknown.message = 'Some checks could not reach a conclusion.';
         outcomes.not_applicable.message = 'No public outputs; see the remaining check results below.';
     }
-    // "clean" is a presentation label only, never a solver verdict or proof.
-    const verdict = report.verdict !== 'clean' && Object.hasOwn(outcomes, report.verdict) ? report.verdict : 'error';
-    const displayVerdict = verdict === 'unknown' && checks?.length
-        && checks.every(check => ['pass', 'unknown'].includes(check.status)) ? 'clean' : verdict;
+    const verdict = Object.hasOwn(outcomes, report.verdict) ? report.verdict : 'error';
+    const extra = overconstraintResults(report, 'r1cs');
+    if (extra && checks) {
+        outcomes.safe.message = extra.status === 'pass'
+            ? 'The five standard checks and all supplied input cases passed.'
+            : 'The five standard checks passed. No input cases were supplied.';
+    }
+    const incomplete = verdict === 'safe' && (report.reason === 'timeout'
+        || ['incomplete', 'cancelled', 'error', 'timeout'].includes(report.status) || (checks &&
+        (checks.length !== 5 || checks.some(check => check.status !== 'pass'))));
+    const displayVerdict = combinedVerdict(incomplete ? 'unknown' : verdict, extra);
     const outcome = outcomes[displayVerdict];
+    if (!incomplete && verdict !== displayVerdict) outcome.message = overconstraintMessage(displayVerdict);
     container.className = `result ${outcome.style} r1cs-report`;
     container.replaceChildren();
     container.style.display = 'block';
@@ -330,27 +519,29 @@ function renderR1CSReport(container, report) {
             : 'Checking output uniqueness for identical public and private inputs.'),
     ];
     if (checks) {
-        const levels = {pass: 'Success', fail: 'Warning', warning: 'Warning', unknown: 'Success',
+        const levels = {pass: 'Success', fail: 'Warning', warning: 'Warning', unknown: 'Unknown',
             error: 'Error', cancelled: 'Cancelled', skipped: 'Skipped'};
         lines.push('');
         for (const check of checks) {
             const level = check.id === 'satisfiability' && check.status === 'fail' ? 'Error'
                 : Object.hasOwn(levels, check.status) ? levels[check.status] : 'Error';
-            lines.push(logLine(level, `${check.name}: ${r1csCheckDisplayMessage(check)}`));
+            lines.push(logLine(level, `${check.name}: ${verifierDisplayText(check.message || 'No additional details.')}`));
         }
         lines.push('');
     }
+    appendInputLog(lines, extra, logLine);
     lines.push(logLine(outcome.level, outcome.message));
-    if (displayVerdict !== 'clean' && Object.hasOwn(reasons, report.reason)) {
+    if (Object.hasOwn(reasons, report.reason)) {
         lines.push(logLine(outcome.level, reasons[report.reason]));
     }
     if (Number.isFinite(report.elapsed_seconds)) {
         lines.push(logLine('Timeit', `Elapsed time: ${report.elapsed_seconds} s`));
     }
-    lines.push('', '='.repeat(50), `Result: ${displayVerdict === 'clean' ? 'success' : displayVerdict}`);
+    lines.push('', '='.repeat(50), `Result: ${displayVerdict}`);
     container.append(element('h3', 'Analysis Result'));
-    appendCheckSummary(container, checks, report.elapsed_seconds, true);
+    appendCheckSummary(container, checks, report.elapsed_seconds);
     appendRunTiming(container, report);
+    appendOverconstraintResults(container, extra);
     container.append(element('pre', lines.join('\n'), 'r1cs-result-output'));
     for (const check of checks || []) {
         if (!check.findings?.length) continue;
@@ -439,10 +630,12 @@ function renderCircomReport(container, report) {
         && checks.every(check => ['pass', 'warning'].includes(check.status));
     const warningCount = Number.isFinite(report.warning_count)
         ? report.warning_count : null;
-    const verdict = completed ? (warningCount > 0 || checks.some(check => check.status === 'warning') ? 'warning' : report.verdict)
+    const baseVerdict = completed ? (warningCount > 0 || checks.some(check => check.status === 'warning') ? 'warning' : report.verdict)
         : ['cancelled', 'not_applicable'].includes(report.verdict) ? report.verdict : 'unknown';
-    const outcomeLevel = completed ? (verdict === 'warning' ? 'Warning' : 'Success') : 'Info';
-    const outcomeMessage = report.message || (completed
+    const extra = overconstraintResults(report, 'circom');
+    const verdict = combinedVerdict(baseVerdict, extra);
+    const outcomeLevel = verdict === 'safe' ? 'Success' : verdict === 'warning' ? 'Warning' : verdict === 'error' ? 'Error' : 'Info';
+    const outcomeMessage = verdict !== baseVerdict ? overconstraintMessage(verdict) : report.message || (completed
         ? verdict === 'warning' ? 'Analysis completed with findings to review.' : 'Analysis completed successfully.'
         : verdict === 'cancelled' ? 'Analysis cancelled. No safety conclusion was reached.'
         : verdict === 'not_applicable' ? 'This library has no main component. Analyze an entry circuit that includes it.'
@@ -465,20 +658,22 @@ function renderCircomReport(container, report) {
         const level = check.status === 'pass' ? 'Success' : check.status === 'warning' ? 'Warning' : 'Info';
         lines.push(logLine(level, `${check.name}: ${check.message}`));
     }
+    appendInputLog(lines, extra, logLine);
     lines.push('', logLine(outcomeLevel, outcomeMessage));
     if (Number.isFinite(report.elapsed_seconds)) {
         lines.push(logLine('Timeit', `Elapsed time: ${report.elapsed_seconds} s`));
     }
     lines.push('', '='.repeat(50), `Result: ${verdict}`);
 
-    const style = completed ? verdict === 'warning' ? 'warning' : 'success'
-        : verdict === 'unknown' ? 'warning' : 'info';
+    const style = verdict === 'safe' ? 'success' : verdict === 'error' ? 'error'
+        : ['warning', 'unknown'].includes(verdict) ? 'warning' : 'info';
     container.className = `result ${style} r1cs-report circom-report`;
     container.replaceChildren();
     container.style.display = 'block';
     container.append(element('h3', 'Analysis Result'));
     appendCheckSummary(container, checks, report.elapsed_seconds);
     appendRunTiming(container, report);
+    appendOverconstraintResults(container, extra);
     container.append(element('pre', lines.join('\n'), 'r1cs-result-output'));
 
     if (report.diagnostics?.length) {

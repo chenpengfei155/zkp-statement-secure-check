@@ -1,5 +1,7 @@
 # src/main\Circom/cli.py
 import argparse
+import json
+from pathlib import Path
 import sys
 import os
 
@@ -26,21 +28,39 @@ def main():
     parser.add_argument("input", help="Path to Circom file to analyze")
     parser.add_argument(
         "--json", help="Output JSON report to file", default=None)
+    parser.add_argument("--check-inputs", action="store_true",
+                        help="Check direct main constraints for conflicts")
+    parser.add_argument("--input-spec", type=Path,
+                        help="Check conflicts and inclusive source input ranges from a JSON file")
     args = parser.parse_args()
+    ranges = {}
+    if args.input_spec:
+        from .input_spec import parse_source_spec
+        try:
+            ranges = parse_source_spec(json.loads(args.input_spec.read_text(encoding="utf-8-sig")))
+        except (ValueError, OSError) as exc:
+            parser.error(f"Cannot load input specification: {exc}")
 
     graphs, reports = detect(args.input)
     if not graphs or not reports:
         print("[Error] Analysis failed.")
         return
 
-    print_reports(graphs, reports)
+    print_reports(graphs, reports, primary_only=bool(args.check_inputs or args.input_spec))
+    input_checks = None
+    if args.check_inputs or args.input_spec:
+        from .input_consistency import check_source_inputs
+        source = Path(args.input).read_text(encoding="utf-8-sig")
+        input_checks = check_source_inputs(source, ranges, filename=args.input)
+        for check in input_checks:
+            print(f"[{check['status']}] {check['name']}: {check['message']}")
 
     if args.json:
         if not args.json.endswith(".json"):
             print(f"[Error] Output file must end with '.json': {args.json}")
             return
         try:
-            report_to_file(graphs, reports, args.json)
+            report_to_file(graphs, reports, args.json, input_checks=input_checks)
             print(f"[Success] Saved report to {args.json}")
         except Exception as e:
             print(f"[Error] Failed to write JSON report: {e}")

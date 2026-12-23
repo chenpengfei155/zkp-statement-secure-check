@@ -11,6 +11,7 @@ import tempfile
 import time
 
 from cirverify.source_report import SOURCE_CHECKS, incomplete_source_report
+from cirverify.input_spec import attach_input_checks, untested_source_inputs
 from web_ui.analysis_timing import AnalysisTiming
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -67,7 +68,7 @@ def _valid_report(report):
             and any(check['status'] in ('unknown', 'skipped') for check in checks))
 
 
-def analyze_source(file_path, *, filename=None, timeout_seconds=150, cancelled=None):
+def analyze_source(file_path, *, filename=None, timeout_seconds=150, cancelled=None, ranges=None):
     """Return a report even when a child times out, crashes, or cannot be started."""
     timing = AnalysisTiming('source_analysis_before_cleanup')
     started = timing.started_monotonic
@@ -80,9 +81,11 @@ def analyze_source(file_path, *, filename=None, timeout_seconds=150, cancelled=N
         nonlocal finished_sample, timing_scope
         finished_sample = timing.sample()
         timing_scope = scope
-        return incomplete_source_report(reason, filename=filename,
-                                        elapsed_seconds=finished_sample[0] - started,
-                                        diagnostics=diagnostics, stage='execution')
+        report = incomplete_source_report(reason, filename=filename,
+                                          elapsed_seconds=finished_sample[0] - started,
+                                          diagnostics=diagnostics, stage='execution')
+        status = 'cancelled' if reason == 'cancelled' else 'unknown'
+        return attach_input_checks(report, untested_source_inputs(ranges, status))
     try:
         timeout_seconds = float(timeout_seconds)
         if not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
@@ -97,6 +100,10 @@ def analyze_source(file_path, *, filename=None, timeout_seconds=150, cancelled=N
         directory = tempfile.TemporaryDirectory(prefix='cirverify_source_')
         output = Path(directory.name) / 'result.json'
         command = [sys.executable, '-X', 'utf8', str(WORKER), str(source), str(output)]
+        if ranges:
+            ranges_path = output.parent / 'ranges.json'
+            ranges_path.write_text(json.dumps(ranges), encoding='utf-8')
+            command.extend(['--ranges', str(ranges_path)])
         if filename is not None:
             command.extend(['--filename', str(filename)])
         env = dict(os.environ, PYTHONUTF8='1', PYTHONIOENCODING='utf-8')
@@ -160,5 +167,7 @@ def analyze_source(file_path, *, filename=None, timeout_seconds=150, cancelled=N
                 except OSError as error:
                     result = incomplete('worker_error', [f'Could not clean up analysis temporary files: {error}'],
                                         scope='source_analysis_through_cleanup_error')
+    if 'overconstraint_checks' not in result and result.get('status') != 'not_applicable':
+        attach_input_checks(result, untested_source_inputs(ranges))
     timing.attach(result, sample=finished_sample, scope=timing_scope)
     return result

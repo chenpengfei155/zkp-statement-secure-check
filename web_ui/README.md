@@ -2,7 +2,17 @@
 
 [English project guide](../README.md) | [简体中文项目说明](../README.zh-CN.md)
 
-A web interface for analyzing Circom source, viewing binary R1CS constraints and running five R1CS checks with Picus, cvc5 and structural analysis.
+A web interface for analyzing Circom source and binary R1CS constraints. Each mode has five standard checks and two additional overconstraint checks.
+
+## Overconstraint checks
+
+Open **Overconstraint checks** under the editor and select **Analyze now**. Only use test values.
+The optional JSON object is passed as `input_spec` to the corresponding analysis endpoint.
+
+- Circom checks direct scalar conflicts in the entry template automatically. Use `{"ranges":{"age":[18,100]}}` to check intended inclusive limits against simple conditions. Source assertions can reject inputs at runtime and do not imply an R1CS equation.
+- R1CS checks complete expected input vectors. Use the displayed wire IDs for all public and private inputs. For a single input, try `{"valid_inputs":[{"w2":5}],"ranges":{"w2":[4,5]}}`. Other inputs stay at the first example or, if all ranges are supplied, their lower bounds. For dependent inputs, provide a list of complete vectors in `boundary_inputs` to replace generated endpoints. Up to 256 input wires and 16 cases per group are supported. Quote large decimal integers.
+
+The existing `checks` and `verdict` cover the original five checks. Inspect `overconstraint_checks` and `overconstraint_status` separately. Missing specifications skip the affected checks. Unsupported cases and inconclusive runs cannot establish that all valid inputs are accepted.
 
 ## Features
 

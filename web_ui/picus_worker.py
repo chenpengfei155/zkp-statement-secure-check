@@ -25,6 +25,8 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / 'src')]
 from cirverify.r1cs import R1CSFile
+from cirverify.input_spec import attach_input_checks
+from web_ui.r1cs_inputs import check_expected_inputs, untested_inputs
 from web_ui.r1cs_checks import (CHECK_NAMES, aggregate, check_result, prepare_checks,
                                write_satisfiability_query, verified_pair_uniqueness)
 from web_ui.r1cs_witness import find_verified_assignment
@@ -374,6 +376,8 @@ def run(args):
     last_tick = 0
     preparing = True
     preparation_message = 'Scanning constraints and verifying the zero assignment'
+    input_checks = None
+    input_cases = {}
     def checkpoint():
         nonlocal last_tick
         now = time.monotonic()
@@ -389,6 +393,9 @@ def run(args):
     context = nullcontext(args.job_dir) if args.job_dir else tempfile.TemporaryDirectory(prefix='cirverify_picus_')
     with context as job:
         try:
+            examples = Path(job) / 'input-cases.json'
+            if examples.is_file():
+                input_cases = json.loads(examples.read_text(encoding='utf-8'))
             checkpoint()
             path = Path(job) / 'circuit.r1cs'
             shutil.copyfile(args.file, path)
@@ -446,15 +453,27 @@ def run(args):
                             method='verified_uniqueness_propagation', reason='completed',
                             known_wires=proof['known_count'], proof_reason=proof['reason'],
                             elapsed_seconds=round(time.monotonic() - proof_started, 2))
+            def solve(query, until, label):
+                return run_child(
+                    [str(solver_path(prefix)), '--lang', 'smt2', f'--tlimit-per={args.query_timeout_ms}', str(query)],
+                    SatisfiabilityOutput(), job, env, cancelled,
+                    min(until, time.monotonic() + args.query_timeout_ms / 1000 + 2), started, label, args.memory_mib)
+
             if checks[active].get('reason') == 'not_started':
                 preparation_message = 'Preparing the unrestricted satisfiability query'
                 preparing = True
                 write_satisfiability_query(reader, query_path, checkpoint)
                 preparing = False
-                checks[active] = run_child(
-                    [str(solver_path(prefix)), '--lang', 'smt2', f'--tlimit-per={args.query_timeout_ms}', str(query_path)],
-                    SatisfiabilityOutput(), job, env, cancelled,
-                    min(deadline, time.monotonic() + args.query_timeout_ms / 1000 + 2), started, CHECK_NAMES[active], args.memory_mib)
+                checks[active] = solve(query_path, deadline, CHECK_NAMES[active])
+            if input_cases:
+                # Bound optional input tests inside the existing whole-task limit.
+                now = time.monotonic()
+                emit('progress', message='Checking valid and boundary input cases',
+                     elapsed_seconds=round(now - started, 1))
+                input_checks = check_expected_inputs(
+                    reader, input_cases, Path(job) / 'expected-input.smt2', solve, checkpoint,
+                    now + min(30, (deadline - now) / 3), unsatisfiable=checks[active]['status'] == 'fail')
+                checkpoint()
             if checks[active]['status'] == 'fail':
                 for key in ('output_uniqueness', 'signal_uniqueness'):
                     if checks[key].get('reason') != 'no_outputs':
@@ -521,6 +540,9 @@ def run(args):
               'exit_code': checks['output_uniqueness'].get('exit_code'),
               'counterexample': checks['output_uniqueness'].get('counterexample'),
               'logs': logs[-1000:], 'logs_truncated': len(logs) > 1000 or any(c.get('logs_truncated') for c in results)}
+    if input_checks is None:
+        input_checks = untested_inputs(input_cases, 'cancelled' if cancelled.is_set() else 'unknown')
+    attach_input_checks(report, input_checks)
     emit('result', report=report)
 
 

@@ -22,6 +22,7 @@ from cirverify.source_report import (
     build_source_report, incomplete_source_report, summarize_source_analysis,
 )
 from cirverify.r1cs import R1CSError
+from cirverify.input_spec import parse_r1cs_spec, parse_source_spec
 if __package__:
     from .r1cs_store import R1CSStore
     from .picus import PicusEngine, empty_report
@@ -198,6 +199,10 @@ def analyze():
     if not isinstance(data, dict) or not isinstance(data.get('code'), str) or not data['code'].strip():
         return jsonify({'error': 'Please provide Circom source code.'}), 400
     code = data['code']
+    try:
+        ranges = parse_source_spec(data.get('input_spec', {}))
+    except ValueError as error:
+        return jsonify({'error': str(error)}), 400
     filename = data.get('filename') if isinstance(data.get('filename'), str) else None
     project_files = data.get('files')
     project_paths = None
@@ -271,6 +276,7 @@ def analyze():
                 temp_path, filename=filename,
                 timeout_seconds=app.config['SOURCE_TIMEOUT_SECONDS'],
                 cancelled=stop_flags[session_id].is_set,
+                **({'ranges': ranges} if ranges else {}),
             )
             progress_queue.put(('complete', {
                 'summary': summarize_source_analysis(source_report),
@@ -475,6 +481,9 @@ def r1cs_engine_status():
 def analyze_r1cs_upload(file_id):
     """Run Picus on a leased binary; source analysis remains a separate path."""
     import uuid
+    data = request.get_json(silent=True) if request.get_data() else {}
+    if not isinstance(data, dict):
+        return jsonify({'error': 'Expected a JSON object.'}), 400
     # One R1CS worker at a time bounds memory/CPU across browser tabs and clients.
     if not r1cs_analysis_lock.acquire(blocking=False):
         return jsonify({'error': 'An R1CS analysis is already running. Please wait or stop it.'}), 409
@@ -492,6 +501,12 @@ def analyze_r1cs_upload(file_id):
         store.release(file_id)
         r1cs_analysis_lock.release()
         return jsonify({'error': 'Picus cannot map this file’s inputs to wires. Recompile with --O0 and upload again.'}), 422
+    try:
+        input_cases = parse_r1cs_spec(data.get('input_spec', {}), metadata)
+    except ValueError as error:
+        store.release(file_id)
+        r1cs_analysis_lock.release()
+        return jsonify({'error': str(error)}), 400
     try:
         engine_status = picus_engine.status()
     except Exception:
@@ -519,6 +534,7 @@ def analyze_r1cs_upload(file_id):
         report = None
         try:
             report = picus_engine.analyze(reader, cancelled=cancelled.is_set,
+                                          **({'input_cases': input_cases} if input_cases else {}),
                                           progress=lambda data: messages.put(('progress', data)))
         except Exception as error:
             app.logger.exception('R1CS analysis failed')
